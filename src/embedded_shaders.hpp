@@ -8,6 +8,9 @@ namespace ap27_v3d::shaders {
 
 // glslc -mfmt=c emits SPIR-V as 32-bit word initializers. Typed arrays provide
 // the size and alignment required by VkShaderModuleCreateInfo::pCode.
+inline constexpr uint32_t stage_0[] =
+#include "stage_0.spv.inc"
+;
 inline constexpr uint32_t stage_1[] =
 #include "stage_1.spv.inc"
 ;
@@ -41,10 +44,13 @@ inline constexpr uint32_t stage_10[] =
 inline constexpr uint32_t stage_11[] =
 #include "stage_11.spv.inc"
 ;
+inline constexpr uint32_t stage_12[] =
+#include "stage_12.spv.inc"
+;
 
-inline constexpr std::array<std::span<const uint32_t>, 11> stages = {
-    stage_1, stage_2, stage_3, stage_4, stage_5,
-    stage_6, stage_7, stage_8, stage_9, stage_10, stage_11
+inline constexpr std::array<std::span<const uint32_t>, 13> stages = {
+    stage_0, stage_1, stage_2, stage_3, stage_4, stage_5, stage_6,
+    stage_7, stage_8, stage_9, stage_10, stage_11, stage_12
 };
 
 } // namespace ap27_v3d::shaders

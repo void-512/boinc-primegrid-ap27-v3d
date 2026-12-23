@@ -121,8 +121,8 @@ struct V3D {
     VkInstance instance{}; VkDevice dev{}; VkQueue queue{}; VkPhysicalDevice gpu{};
     VkDescriptorSetLayout dsl{}; VkPipelineLayout layout{}; VkDescriptorPool pool{};
     VkDescriptorSet set{}; VkCommandPool command_pool{}; VkCommandBuffer cb{}; VkFence fence{};
-    std::array<Buffer,7> b{}; std::array<VkShaderModule,11> modules{};
-    std::array<VkPipeline,11> pipelines{};
+    std::array<Buffer,7> b{}; std::array<VkShaderModule,13> modules{};
+    std::array<VkPipeline,13> pipelines{};
     // One in-flight tile: seeds/control change in mapped buffers; commands only
     // depend on K, shift and seed count (including the final partial tile).
     std::array<uint32_t,3> recorded_key{};
@@ -148,7 +148,7 @@ struct V3D {
         constexpr std::array<VkDeviceSize,7> sizes={sizeof(SeedData),
             sizeof(U2)*(2*mask_count),sizeof(U4)*ap27_v3d::EARLY_RECORD_CAPACITY,
             sizeof(U2)*ap27_v3d::CANDIDATE_CAPACITY,
-            sizeof(U4)*ap27_v3d::INTERMEDIATE_RECORD_CAPACITY,64,sizeof(U4)*FIRST_MASK_COUNT};
+            sizeof(U4)*ap27_v3d::MID_A_RECORD_CAPACITY,128,sizeof(U4)*FIRST_MASK_COUNT};
         for(size_t i=0;i<b.size();++i)
             b[i]=make_buffer(dev,gpu,sizes[i],i==5?VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT:0);
         VkDescriptorSetLayoutBinding lb[7]{};for(uint32_t i=0;i<b.size();i++){lb[i].binding=i;lb[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;lb[i].descriptorCount=1;lb[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;}
@@ -243,16 +243,16 @@ struct V3D {
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};check(vkBeginCommandBuffer(cb,&begin),"begin command buffer");
         vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
         vkCmdPushConstants(cb,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
-        // Early sieve (with fused n59 generation), prepare/middle sieve, prepare/late sieve, 3-stage PRP.
-        for(uint32_t stage: {1u,2u,6u,7u,3u,4u,8u,9u,10u,11u,5u}){
-            vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipelines[stage-1]);
-            if(stage==1)vkCmdDispatch(cb,(n59+ap27_v3d::BULK_WORKGROUP_SIZE-1)/ap27_v3d::BULK_WORKGROUP_SIZE,1,1);
-            else if(stage==2||stage==4||stage==7||stage==9||stage==11)vkCmdDispatch(cb,1,1,1);
+        // 4-stage sieve (early, MidA, MidB, late) followed by 3-stage divergence-free PRP.
+        for(uint32_t stage=0;stage<13;stage++){
+            vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipelines[stage]);
+            if(stage==0)vkCmdDispatch(cb,(n59+ap27_v3d::BULK_WORKGROUP_SIZE-1)/ap27_v3d::BULK_WORKGROUP_SIZE,1,1);
+            else if(stage&1u)vkCmdDispatch(cb,1,1,1);
             else vkCmdDispatchIndirect(cb,b[5].b,
-                (stage==3||stage==6?ap27_v3d::SIEVE_DISPATCH_WORD:ap27_v3d::CHECK_DISPATCH_WORD)*sizeof(uint32_t));
+                (stage<=6?ap27_v3d::SIEVE_DISPATCH_WORD:ap27_v3d::CHECK_DISPATCH_WORD)*sizeof(uint32_t));
             VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
-            barrier.dstAccessMask=stage==5?VK_ACCESS_HOST_READ_BIT:(VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-            VkPipelineStageFlags dst=stage==5?VK_PIPELINE_STAGE_HOST_BIT:(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+            barrier.dstAccessMask=stage==12?VK_ACCESS_HOST_READ_BIT:(VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            VkPipelineStageFlags dst=stage==12?VK_PIPELINE_STAGE_HOST_BIT:(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
             vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,dst,0,1,&barrier,0,nullptr,0,nullptr);
         }
         check(vkEndCommandBuffer(cb),"end command buffer");
@@ -272,6 +272,7 @@ struct V3D {
         const uint32_t* control=static_cast<const uint32_t*>(b[5].ptr);
         if(control[ap27_v3d::ERROR_FLAGS_WORD] ||
            control[ap27_v3d::EARLY_RECORD_COUNT_WORD]>ap27_v3d::EARLY_RECORD_CAPACITY ||
+           control[ap27_v3d::MID_A_RECORD_COUNT_WORD]>ap27_v3d::MID_A_RECORD_CAPACITY ||
            control[ap27_v3d::INTERMEDIATE_RECORD_COUNT_WORD]>ap27_v3d::INTERMEDIATE_RECORD_CAPACITY ||
            control[ap27_v3d::CANDIDATE_COUNT_WORD]>ap27_v3d::CANDIDATE_CAPACITY ||
            control[ap27_v3d::FINAL_RECORD_COUNT_WORD]>

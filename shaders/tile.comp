@@ -2,8 +2,16 @@
 #extension GL_GOOGLE_include_directive : require
 #include "ap27_math.glsl"
 
+// Pipeline stages (even = bulk 192-thread compute, odd = 1-thread indirect dispatch prep):
+//  0: Early sieve (primes 1-24, fused n59 gen)   1: Prep MidA dispatch
+//  2: MidA sieve  (primes 25-34)                 3: Prep MidB dispatch
+//  4: MidB sieve  (primes 35-56)                 5: Prep Late dispatch
+//  6: Late sieve  (primes 57-83 + compact)       7: Prep PRP1 dispatch
+//  8: PRP1        (term 1 strong PRP)            9: Prep PRP2 dispatch
+// 10: PRP2        (term 2 strong PRP)           11: Prep PRP continuation dispatch
+// 12: PRP cont    (terms 3+ & backward walk)
 #define BULK_WORKGROUP_SIZE 192u
-#if STAGE==1 || STAGE==3 || STAGE==5 || STAGE==6 || STAGE==8 || STAGE==10
+#if (STAGE & 1) == 0
 layout(local_size_x=BULK_WORKGROUP_SIZE) in;
 #else
 layout(local_size_x=64) in;
@@ -17,10 +25,10 @@ layout(std430,set=0,binding=1) readonly buffer Masks { uvec2 m[]; } mask_data;
 // Each record holds a 64-bit residue and mask; bit 48 of the residue tags shift +64.
 layout(std430,set=0,binding=2) buffer SieveRecords { uvec4 r[]; } sieve_data;
 layout(std430,set=0,binding=3) buffer Candidates { uvec2 n[]; } candidate_data;
-// Middle survivors occupy this buffer until the PRP stage.
+// MidA survivors occupy this buffer until the PRP stage.
 layout(std430,set=0,binding=4) buffer Statuses { uvec4 s[]; } status_data;
 layout(std430,set=0,binding=5) buffer Control { uint c[]; } control_data;
-#if STAGE==1
+#if STAGE==0
 // First-stage primes: masks for shift and shift+64 share one aligned lookup.
 layout(std430,set=0,binding=6) readonly buffer PairedMasks { uvec4 m[]; } pair_data;
 #endif
@@ -41,11 +49,13 @@ const uint SIEVE_DISPATCH=4u; // Three control words for vkCmdDispatchIndirect.
 const uint CHECK_DISPATCH=8u;
 const uint PRIME_COUNT=11u;
 const uint FINAL_SIEVE_RECORD_COUNT=12u;
-const uint MIDDLE_RECORD_COUNT=13u;
+const uint MID_A_RECORD_COUNT=13u;
 const uint EARLY_RECORD_COUNT=14u;
 const uint AP2_COUNT=15u;
+const uint MID_B_RECORD_COUNT=16u;
+const uint MID_A_CAPACITY=2000000u;
 
-#if STAGE==1 || STAGE==3 || STAGE==6
+#if STAGE==0 || STAGE==2 || STAGE==4 || STAGE==6
 // The sieve residue is below 2^48. Fold it modulo each prime using
 // four 12-bit limbs and the generated weights for powers of 4096.
 uvec4 sieve_limbs(uvec2 n) {
@@ -59,16 +69,14 @@ uint sieve_remainder(uvec4 limbs, uvec3 weights, uint prime, float reciprocal) {
     uint quotient=uint(float(sum)*reciprocal);
     return sum-(quotient&65535u)*prime;
 }
-#if STAGE==1
+#endif
+
+#if STAGE==0
 uint sieve_remainder4(uvec4 limbs, uvec4 weights, uint prime, float reciprocal) {
     uint sum=weights.x*limbs.x + weights.y*limbs.y + weights.z*limbs.z + weights.w*limbs.w;
     uint quotient=uint(float(sum)*reciprocal);
     return sum-(quotient&65535u)*prime;
 }
-#endif
-#endif
-
-#if STAGE==1
 uint adv8(uint r, uint d, uint p) {
     uint s=r+d;
     uint c=s&0x80808080u;
@@ -80,12 +88,12 @@ uint adv10(uint r, uint d, uint p) {
     return s-(p&(c-(c>>9u)));
 }
 #include "sieve_masks_early.glsl"
-#endif
-#if STAGE==3
+#elif STAGE==2
+#include "sieve_masks_mid_a.glsl"
+#elif STAGE==4
+#include "sieve_masks_mid_b.glsl"
+#elif STAGE==6
 #include "sieve_masks_late.glsl"
-#endif
-#if STAGE==6
-#include "sieve_masks_middle.glsl"
 #endif
 
 uvec2 residue_add(uvec2 a,uvec2 b) {
@@ -114,10 +122,10 @@ void compact_bit(uvec2 base,uint bit,uint shift) {
 }
 void main() {
     uint idx=gl_GlobalInvocationID.x;
-#if STAGE==6
+#if STAGE==2
     idx+=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*BULK_WORKGROUP_SIZE);
 #endif
-#if STAGE==1
+#if STAGE==0
     if(idx>=params.sizes.y) return;
     uint seed=idx/12673u;
     uint rem=idx-seed*12673u;
@@ -129,7 +137,7 @@ void main() {
     n=residue_add(n,seed_data.offsets[19u+i47]);
     n=residue_add(n,seed_data.offsets[42u+i53]);
     run_early_sieve(n,params.values.xy);
-#elif STAGE==2
+#elif STAGE==1
     if(idx!=0u) return;
     uint cnt=control_data.c[INTERMEDIATE_RECORD_COUNT];
     if(cnt>params.sizes.w) control_data.c[ERROR_FLAGS]|=1u;
@@ -139,14 +147,50 @@ void main() {
     control_data.c[SIEVE_DISPATCH]=two_rows ? (groups+1u)/2u : groups;
     control_data.c[SIEVE_DISPATCH+1u]=two_rows ? 2u : 1u;
     control_data.c[SIEVE_DISPATCH+2u]=1u;
+#elif STAGE==2
+    if(idx>=min(control_data.c[INTERMEDIATE_RECORD_COUNT],params.sizes.w)) return;
+    uvec4 record=sieve_data.r[idx];
+    uvec2 base=record.xy;
+    bool second_shift=(base.y&SECOND_SHIFT_TAG)!=0u;
+    base.y&=~SECOND_SHIFT_TAG;
+    uvec2 mid_mask=apply_mid_a_masks(base,record.zw,second_shift);
+    if((mid_mask.x|mid_mask.y)!=0u) {
+        uint slot=atomicAdd(control_data.c[MID_A_RECORD_COUNT],1u);
+        if(slot<MID_A_CAPACITY) status_data.s[slot]=uvec4(record.xy,mid_mask);
+    }
 #elif STAGE==3
-    if(idx>=min(control_data.c[INTERMEDIATE_RECORD_COUNT],uint(status_data.s.length()))) return;
-    uvec4 intermediate_record=status_data.s[idx];
-    uvec2 base=intermediate_record.xy;
+    if(idx!=0u) return;
+    uint cnt=control_data.c[MID_A_RECORD_COUNT];
+    if(cnt>MID_A_CAPACITY) control_data.c[ERROR_FLAGS]|=1u;
+    control_data.c[EARLY_RECORD_COUNT]=control_data.c[INTERMEDIATE_RECORD_COUNT];
+    control_data.c[SIEVE_DISPATCH]=(min(cnt,MID_A_CAPACITY)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
+    control_data.c[SIEVE_DISPATCH+1u]=1u; control_data.c[SIEVE_DISPATCH+2u]=1u;
+#elif STAGE==4
+    if(idx>=min(control_data.c[MID_A_RECORD_COUNT],MID_A_CAPACITY)) return;
+    uvec4 record=status_data.s[idx];
+    uvec2 base=record.xy;
+    bool second_shift=(base.y&SECOND_SHIFT_TAG)!=0u;
+    base.y&=~SECOND_SHIFT_TAG;
+    uvec2 mid_mask=apply_mid_b_masks(base,record.zw,second_shift);
+    if((mid_mask.x|mid_mask.y)!=0u) {
+        uint slot=atomicAdd(control_data.c[MID_B_RECORD_COUNT],1u);
+        if(slot<params.sizes.z) sieve_data.r[slot]=uvec4(record.xy,mid_mask);
+    }
+#elif STAGE==5
+    if(idx!=0u) return;
+    uint cnt=control_data.c[MID_B_RECORD_COUNT];
+    if(cnt>params.sizes.z) control_data.c[ERROR_FLAGS]|=1u;
+    control_data.c[INTERMEDIATE_RECORD_COUNT]=cnt;
+    control_data.c[SIEVE_DISPATCH]=(min(cnt,params.sizes.z)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
+    control_data.c[SIEVE_DISPATCH+1u]=1u; control_data.c[SIEVE_DISPATCH+2u]=1u;
+#elif STAGE==6
+    if(idx>=min(control_data.c[MID_B_RECORD_COUNT],params.sizes.z)) return;
+    uvec4 record=sieve_data.r[idx];
+    uvec2 base=record.xy;
     bool second_shift=(base.y&SECOND_SHIFT_TAG)!=0u;
     uint shift=params.sizes.x+(second_shift ? PAIRED_SHIFT_OFFSET : 0u);
     base.y&=~SECOND_SHIFT_TAG;
-    uvec2 final_mask=apply_late_prime_masks(base,intermediate_record.zw,second_shift);
+    uvec2 final_mask=apply_late_prime_masks(base,record.zw,second_shift);
     if((final_mask.x|final_mask.y)==0u) return;
     atomicAdd(control_data.c[FINAL_SIEVE_RECORD_COUNT],1u);
     uint bits=final_mask.x;
@@ -161,25 +205,7 @@ void main() {
         compact_bit(base,bit,shift);
         bits&=bits-1u;
     }
-#elif STAGE==6
-    if(idx>=min(control_data.c[INTERMEDIATE_RECORD_COUNT],params.sizes.w)) return;
-    uvec4 record=sieve_data.r[idx];
-    uvec2 base=record.xy;
-    bool second_shift=(base.y&SECOND_SHIFT_TAG)!=0u;
-    base.y&=~SECOND_SHIFT_TAG;
-    uvec2 middle_mask=apply_middle_prime_masks(base,record.zw,second_shift);
-    if((middle_mask.x|middle_mask.y)!=0u) {
-        uint slot=atomicAdd(control_data.c[MIDDLE_RECORD_COUNT],1u);
-        if(slot<uint(status_data.s.length())) status_data.s[slot]=uvec4(record.xy,middle_mask);
-        else atomicOr(control_data.c[ERROR_FLAGS],1u);
-    }
 #elif STAGE==7
-    if(idx!=0u) return;
-    control_data.c[EARLY_RECORD_COUNT]=control_data.c[INTERMEDIATE_RECORD_COUNT];
-    control_data.c[INTERMEDIATE_RECORD_COUNT]=control_data.c[MIDDLE_RECORD_COUNT];
-    control_data.c[SIEVE_DISPATCH]=(min(control_data.c[MIDDLE_RECORD_COUNT],uint(status_data.s.length()))+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
-    control_data.c[SIEVE_DISPATCH+1u]=1u; control_data.c[SIEVE_DISPATCH+2u]=1u;
-#elif STAGE==4
     if(idx!=0u) return;
     uint cnt=control_data.c[CANDIDATE_COUNT];
     if(cnt>params.sizes.z) control_data.c[ERROR_FLAGS]|=2u;
@@ -218,7 +244,7 @@ void main() {
     if(idx!=0u) return;
     control_data.c[CHECK_DISPATCH]=(min(control_data.c[AP2_COUNT],params.sizes.z)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
     control_data.c[CHECK_DISPATCH+1u]=1u; control_data.c[CHECK_DISPATCH+2u]=1u;
-#elif STAGE==5
+#elif STAGE==12
     if(idx>=min(control_data.c[AP2_COUNT],params.sizes.z)) return;
     uvec4 rec=sieve_data.r[idx];
     uvec2 n=rec.xy;

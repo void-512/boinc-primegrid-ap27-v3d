@@ -5,15 +5,17 @@
 namespace ap27_v3d {
 
 // Must match FIRST_STAGE_PRIMES and ALU_PRIMES in tools/gen_sieve.py.
-inline constexpr uint32_t FIRST_STAGE_PRIME_COUNT = 32;
+inline constexpr uint32_t FIRST_STAGE_PRIME_COUNT = 24;
 inline constexpr uint32_t ALU_PRIME_COUNT = 7;
 inline constexpr uint32_t ALU_PUSH_WORDS = 48; // 6 words for p=61 + 6*7 words for p=67..89.
 inline constexpr uint32_t CANDIDATE_CAPACITY = 1'000'000;
 inline constexpr uint32_t EARLY_RECORD_CAPACITY = 6'000'000;
+inline constexpr uint32_t MID_A_RECORD_CAPACITY = 2'000'000;
 inline constexpr uint32_t INTERMEDIATE_RECORD_CAPACITY = 1'000'000;
 // Must match BULK_WORKGROUP_SIZE in shaders/tile.comp.
 inline constexpr uint32_t BULK_WORKGROUP_SIZE = 192;
 static_assert(EARLY_RECORD_CAPACITY <= 2u * 65535u * BULK_WORKGROUP_SIZE);
+static_assert(MID_A_RECORD_CAPACITY <= 65535u * BULK_WORKGROUP_SIZE);
 static_assert(INTERMEDIATE_RECORD_CAPACITY <= 65535u * BULK_WORKGROUP_SIZE);
 static_assert(CANDIDATE_CAPACITY <= INTERMEDIATE_RECORD_CAPACITY);
 // After middle sieve, final records use the head and compact hits use the tail.
@@ -31,8 +33,6 @@ struct PushConstants {
 };
 static_assert(sizeof(PushConstants) == (8 + ALU_PUSH_WORDS) * sizeof(uint32_t));
 
-// Word 0 counts early records until stage 7, then counts middle survivors.
-// The status buffer holds middle survivors until stage 5 overwrites PRP outcomes.
 inline constexpr uint32_t INTERMEDIATE_RECORD_COUNT_WORD = 0;
 inline constexpr uint32_t CANDIDATE_COUNT_WORD = 1;
 inline constexpr uint32_t ERROR_FLAGS_WORD = 2;
@@ -41,8 +41,9 @@ inline constexpr uint32_t SIEVE_DISPATCH_WORD = 4; // VkDispatchIndirectCommand,
 inline constexpr uint32_t CHECK_DISPATCH_WORD = 8; // VkDispatchIndirectCommand, words 8-10.
 inline constexpr uint32_t PRIME_COUNT_WORD = 11;
 inline constexpr uint32_t FINAL_RECORD_COUNT_WORD = 12;
-inline constexpr uint32_t MIDDLE_RECORD_COUNT_WORD = 13;
+inline constexpr uint32_t MID_A_RECORD_COUNT_WORD = 13;
 inline constexpr uint32_t EARLY_RECORD_COUNT_WORD = 14;
 inline constexpr uint32_t AP2_COUNT_WORD = 15;
+inline constexpr uint32_t MID_B_RECORD_COUNT_WORD = 16;
 
 } // namespace ap27_v3d

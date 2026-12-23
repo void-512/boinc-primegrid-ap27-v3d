@@ -9,10 +9,11 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 PRIME_TABLE = ROOT / "include/ap27_v3d/small_primes.hpp"
 MOD = 258559632607830
-FIRST_STAGE_PRIMES = 32
+FIRST_STAGE_PRIMES = 24
 ALU_PRIMES = 7
-MIDDLE_STAGE_PRIMES = 56
-EARLY_EE_AFTER = (15, 20, 25, 29)
+MID_A_STAGE_PRIMES = 34
+MID_B_STAGE_PRIMES = 56
+EARLY_EE_AFTER = (15, 20)
 
 
 def read_primes():
@@ -241,9 +242,14 @@ def main():
     primes = read_primes()
     outputs = {
         ROOT / "shaders/sieve_masks_early.glsl": early_stage_fragment(primes),
-        ROOT / "shaders/sieve_masks_middle.glsl": final_stage_fragment(
-            primes[:MIDDLE_STAGE_PRIMES], function_name="apply_middle_prime_masks"),
-        ROOT / "shaders/sieve_masks_late.glsl": final_stage_fragment(primes, start=MIDDLE_STAGE_PRIMES),
+        ROOT / "shaders/sieve_masks_mid_a.glsl": final_stage_fragment(
+            primes[:MID_A_STAGE_PRIMES], start=FIRST_STAGE_PRIMES,
+            function_name="apply_mid_a_masks", ee_step=2),
+        ROOT / "shaders/sieve_masks_mid_b.glsl": final_stage_fragment(
+            primes[:MID_B_STAGE_PRIMES], start=MID_A_STAGE_PRIMES,
+            function_name="apply_mid_b_masks", ee_step=2),
+        ROOT / "shaders/sieve_masks_late.glsl": final_stage_fragment(
+            primes, start=MID_B_STAGE_PRIMES, function_name="apply_late_prime_masks", ee_step=4),
     }
     for path, source in outputs.items():
         if args.check:
