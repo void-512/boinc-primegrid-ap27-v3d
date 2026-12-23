@@ -119,7 +119,7 @@ struct V3D {
         VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&qc;
         check(vkCreateDevice(gpu,&dc,nullptr,&dev),"device");vkGetDeviceQueue(dev,family,0,&queue);
         constexpr std::array<VkDeviceSize,8> sizes={sizeof(SeedData),sizeof(U2)*N59_COUNT,
-            sizeof(U2)*mask_count,sizeof(U4)*ap27_v3d::EARLY_RECORD_CAPACITY,
+            sizeof(U2)*(2*mask_count),sizeof(U4)*ap27_v3d::EARLY_RECORD_CAPACITY,
             sizeof(U2)*ap27_v3d::CANDIDATE_CAPACITY,
             sizeof(U4)*ap27_v3d::INTERMEDIATE_RECORD_CAPACITY,64,sizeof(U4)*FIRST_MASK_COUNT};
         for(size_t i=0;i<b.size();++i)
@@ -162,26 +162,30 @@ struct V3D {
         if(dev)vkDestroyDevice(dev,nullptr);if(instance)vkDestroyInstance(instance,nullptr);
     }
     void prepare_pair(uint64_t step,uint32_t shift){
-        auto masks=std::span<U2,mask_count>(static_cast<U2*>(b[2].ptr),mask_count);
+        auto* masks=static_cast<U2*>(b[2].ptr);
         // For a fixed K, shift only rotates each prime's mask table.
         if(mask_step!=step) {
             fill_masks(base_masks,step,0);
             mask_step=step;
         }
-        for(const auto& prime:small_primes) {
-            uint32_t rotation=(uint64_t(shift)*(MOD%prime.p))%prime.p;
-            const U2* base=base_masks.data()+prime.offset;
-            std::copy_n(base+rotation,prime.p-rotation,masks.data()+prime.offset);
-            std::copy_n(base,rotation,masks.data()+prime.offset+prime.p-rotation);
+        // Store both rotated shifts consecutively so middle/late stages avoid wrap branches.
+        for(uint32_t s=0;s<2;s++){
+            uint32_t sh=shift+s*64u;
+            U2* dst=masks+s*mask_count;
+            for(const auto& prime:small_primes) {
+                uint32_t rotation=(uint64_t(sh)*(MOD%prime.p))%prime.p;
+                const U2* base=base_masks.data()+prime.offset;
+                std::copy_n(base+rotation,prime.p-rotation,dst+prime.offset);
+                std::copy_n(base,rotation,dst+prime.offset+prime.p-rotation);
+            }
         }
-        // The first 32 primes fetch both shifts in one aligned 16-byte lookup.
+        // The first stage fetches both shifts in one aligned 16-byte lookup.
         auto* pairs=static_cast<U4*>(b[7].ptr);
         for(uint32_t pi=0;pi<ap27_v3d::FIRST_STAGE_PRIME_COUNT;pi++){
             auto prime=small_primes[pi];
-            const uint32_t rotation=(64*MOD)%prime.p;
             for(uint32_t i=0;i<prime.p;i++){
                 auto a=masks[prime.offset+i];
-                auto other=masks[prime.offset+(i+rotation)%prime.p];
+                auto other=masks[mask_count+prime.offset+i];
                 pairs[prime.offset+i]={a.lo,a.hi,other.lo,other.hi};
             }
         }

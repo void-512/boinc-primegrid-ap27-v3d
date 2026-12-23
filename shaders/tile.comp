@@ -49,14 +49,14 @@ const uint AP2_COUNT=15u;
 // four 12-bit limbs and the generated weights for powers of 4096.
 uvec4 sieve_limbs(uvec2 n) {
     return uvec4(n.x&4095u, (n.x>>12u)&4095u,
-                 (n.x>>24u)|((n.y&15u)<<8u), n.y>>4u);
+                 (n.x>>24u)|((n.y&15u)<<8u), (n.y>>4u)&4095u);
 }
 
 uint sieve_remainder(uvec4 limbs, uvec3 weights, uint prime, float reciprocal) {
     uint sum=limbs.x + weights.x*limbs.y + weights.y*limbs.z + weights.z*limbs.w;
     // gen_sieve.py bounds the conversion and product error for every prime.
     uint quotient=uint(float(sum)*reciprocal);
-    return sum-quotient*prime;
+    return sum-(quotient&65535u)*prime;
 }
 #endif
 
@@ -97,12 +97,13 @@ uvec2 small_multiple(uint t) {
     return uvec2(p.x,p.y+MOD.y*t);
 }
 bool passes_small_primes(uvec2 n) {
-    if(((n.y%7u)*4u+n.x%7u)%7u==0u) return false;
-    if(((n.y%11u)*4u+n.x%11u)%11u==0u) return false;
-    if(((n.y%13u)*9u+n.x%13u)%13u==0u) return false;
-    if(((n.y%17u)+n.x%17u)%17u==0u) return false;
-    if(((n.y%19u)*6u+n.x%19u)%19u==0u) return false;
-    if(((n.y%23u)*12u+n.x%23u)%23u==0u) return false;
+    uint l0=n.x&65535u, l1=n.x>>16u, l2=n.y&65535u, l3=n.y>>16u;
+    { uint s=l0+2u*l1+4u*l2+l3; uint q=uint(float(s)*uintBitsToFloat(0x3e124925u)); if(s-(q&0xffffffu)*7u==0u) return false; }
+    { uint s=l0+9u*l1+4u*l2+3u*l3; uint q=uint(float(s)*uintBitsToFloat(0x3dba2e8cu)); if(s-(q&0xffffffu)*11u==0u) return false; }
+    { uint s=l0+3u*l1+9u*l2+l3; uint q=uint(float(s)*uintBitsToFloat(0x3d9d89d9u)); if(s-(q&0xffffffu)*13u==0u) return false; }
+    { uint s=l0+l1+l2+l3; uint q=uint(float(s)*uintBitsToFloat(0x3d70f0f1u)); if(s-(q&0xffffffu)*17u==0u) return false; }
+    { uint s=l0+5u*l1+6u*l2+11u*l3; uint q=uint(float(s)*uintBitsToFloat(0x3d579436u)); if(s-(q&0xffffffu)*19u==0u) return false; }
+    { uint s=l0+9u*l1+12u*l2+16u*l3; uint q=uint(float(s)*uintBitsToFloat(0x3d321643u)); if(s-(q&0xffffffu)*23u==0u) return false; }
     return true;
 }
 void compact_bit(uvec2 base,uint bit,uint shift) {
@@ -110,7 +111,6 @@ void compact_bit(uvec2 base,uint bit,uint shift) {
     if(!passes_small_primes(n)) return;
     uint slot=atomicAdd(control_data.c[CANDIDATE_COUNT],1u);
     if(slot<params.sizes.z) candidate_data.n[slot]=n;
-    else atomicOr(control_data.c[ERROR_FLAGS],2u);
 }
 void main() {
     uint idx=gl_GlobalInvocationID.x;
@@ -196,7 +196,6 @@ void main() {
     uint shift=params.sizes.x+(second_shift ? PAIRED_SHIFT_OFFSET : 0u);
     base.y&=~SECOND_SHIFT_TAG;
     uvec2 final_mask=apply_late_prime_masks(base,intermediate_record.zw,second_shift);
-    sieve_data.r[idx]=uvec4(intermediate_record.xy,final_mask);
     if((final_mask.x|final_mask.y)==0u) return;
     atomicAdd(control_data.c[FINAL_SIEVE_RECORD_COUNT],1u);
     uint bits=final_mask.x;
@@ -231,7 +230,9 @@ void main() {
     control_data.c[SIEVE_DISPATCH+1u]=1u; control_data.c[SIEVE_DISPATCH+2u]=1u;
 #elif STAGE==4
     if(idx!=0u) return;
-    control_data.c[CHECK_DISPATCH]=(min(control_data.c[CANDIDATE_COUNT],params.sizes.z)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
+    uint cnt=control_data.c[CANDIDATE_COUNT];
+    if(cnt>params.sizes.z) control_data.c[ERROR_FLAGS]|=2u;
+    control_data.c[CHECK_DISPATCH]=(min(cnt,params.sizes.z)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
     control_data.c[CHECK_DISPATCH+1u]=1u; control_data.c[CHECK_DISPATCH+2u]=1u;
 #elif STAGE==8
     if(idx>=min(control_data.c[CANDIDATE_COUNT],params.sizes.z)) return;
