@@ -12,17 +12,16 @@ layout(std430,set=0,binding=0) readonly buffer Seeds {
     uvec2 n43[32];
     uvec2 offsets[71]; // 19 S43, 23 S47, 29 S53 multiples modulo MOD
 } seed_data;
-layout(std430,set=0,binding=1) buffer N59 { uvec2 n[]; } n59_data;
-layout(std430,set=0,binding=2) readonly buffer Masks { uvec2 m[]; } mask_data;
+layout(std430,set=0,binding=1) readonly buffer Masks { uvec2 m[]; } mask_data;
 // Each record holds a 64-bit residue and mask; bit 48 of the residue tags shift +64.
-layout(std430,set=0,binding=3) buffer SieveRecords { uvec4 r[]; } sieve_data;
-layout(std430,set=0,binding=4) buffer Candidates { uvec2 n[]; } candidate_data;
+layout(std430,set=0,binding=2) buffer SieveRecords { uvec4 r[]; } sieve_data;
+layout(std430,set=0,binding=3) buffer Candidates { uvec2 n[]; } candidate_data;
 // Middle survivors occupy this buffer until the PRP stage.
-layout(std430,set=0,binding=5) buffer Statuses { uvec4 s[]; } status_data;
-layout(std430,set=0,binding=6) buffer Control { uint c[]; } control_data;
+layout(std430,set=0,binding=4) buffer Statuses { uvec4 s[]; } status_data;
+layout(std430,set=0,binding=5) buffer Control { uint c[]; } control_data;
 #if STAGE==1
-// First 32 primes: masks for shift and shift+64 share one aligned lookup.
-layout(std430,set=0,binding=7) readonly buffer PairedMasks { uvec4 m[]; } pair_data;
+// First-stage primes: masks for shift and shift+64 share one aligned lookup.
+layout(std430,set=0,binding=6) readonly buffer PairedMasks { uvec4 m[]; } pair_data;
 #endif
 layout(push_constant) uniform Parameters {
     uvec4 values; // S59 low/high, STEP low/high
@@ -117,7 +116,7 @@ void main() {
 #if STAGE==6
     idx+=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*BULK_WORKGROUP_SIZE);
 #endif
-#if STAGE==0
+#if STAGE==1
     if(idx>=params.sizes.y) return;
     uint seed=idx/12673u;
     uint rem=idx-seed*12673u;
@@ -128,10 +127,6 @@ void main() {
     uvec2 n=residue_add(seed_data.n43[seed],seed_data.offsets[i43]);
     n=residue_add(n,seed_data.offsets[19u+i47]);
     n=residue_add(n,seed_data.offsets[42u+i53]);
-    n59_data.n[idx]=n;
-#elif STAGE==1
-    if(idx>=params.sizes.y) return;
-    uvec2 n=n59_data.n[idx];
     uvec2 stride=params.values.xy;
     uint a=n.x&0x3fffffffu;
     // n,stride < MOD < 2^48: expose the 18-bit high parts to Mesa.

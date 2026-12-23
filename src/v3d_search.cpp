@@ -17,7 +17,6 @@
 static constexpr uint64_t MOD=258559632607830ULL;
 static constexpr uint64_t PRIM23=223092870ULL;
 static constexpr uint32_t SEEDS=32, PER_SEED=12673;
-static constexpr uint32_t N59_COUNT=SEEDS*PER_SEED;
 static constexpr auto LAST_EARLY_PRIME=small_primes[ap27_v3d::FIRST_STAGE_PRIME_COUNT-1];
 static constexpr uint32_t FIRST_MASK_COUNT=LAST_EARLY_PRIME.offset+LAST_EARLY_PRIME.p;
 static_assert(MOD < ap27_v3d::SECOND_SHIFT_RECORD_TAG);
@@ -94,8 +93,8 @@ struct V3D {
     VkInstance instance{}; VkDevice dev{}; VkQueue queue{}; VkPhysicalDevice gpu{};
     VkDescriptorSetLayout dsl{}; VkPipelineLayout layout{}; VkDescriptorPool pool{};
     VkDescriptorSet set{}; VkCommandPool command_pool{}; VkCommandBuffer cb{}; VkFence fence{};
-    std::array<Buffer,8> b{}; std::array<VkShaderModule,12> modules{};
-    std::array<VkPipeline,12> pipelines{};
+    std::array<Buffer,7> b{}; std::array<VkShaderModule,11> modules{};
+    std::array<VkPipeline,11> pipelines{};
     // One in-flight tile: seeds/control change in mapped buffers; commands only
     // depend on K, shift and seed count (including the final partial tile).
     std::array<uint32_t,3> recorded_key{};
@@ -118,23 +117,23 @@ struct V3D {
         float priority=1;VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qc.queueFamilyIndex=family;qc.queueCount=1;qc.pQueuePriorities=&priority;
         VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&qc;
         check(vkCreateDevice(gpu,&dc,nullptr,&dev),"device");vkGetDeviceQueue(dev,family,0,&queue);
-        constexpr std::array<VkDeviceSize,8> sizes={sizeof(SeedData),sizeof(U2)*N59_COUNT,
+        constexpr std::array<VkDeviceSize,7> sizes={sizeof(SeedData),
             sizeof(U2)*(2*mask_count),sizeof(U4)*ap27_v3d::EARLY_RECORD_CAPACITY,
             sizeof(U2)*ap27_v3d::CANDIDATE_CAPACITY,
             sizeof(U4)*ap27_v3d::INTERMEDIATE_RECORD_CAPACITY,64,sizeof(U4)*FIRST_MASK_COUNT};
         for(size_t i=0;i<b.size();++i)
-            b[i]=make_buffer(dev,gpu,sizes[i],i==6?VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT:0);
-        VkDescriptorSetLayoutBinding lb[8]{};for(uint32_t i=0;i<b.size();i++){lb[i].binding=i;lb[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;lb[i].descriptorCount=1;lb[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;}
+            b[i]=make_buffer(dev,gpu,sizes[i],i==5?VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT:0);
+        VkDescriptorSetLayoutBinding lb[7]{};for(uint32_t i=0;i<b.size();i++){lb[i].binding=i;lb[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;lb[i].descriptorCount=1;lb[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;}
         VkDescriptorSetLayoutCreateInfo lc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};lc.bindingCount=b.size();lc.pBindings=lb;
         check(vkCreateDescriptorSetLayout(dev,&lc,nullptr,&dsl),"descriptor layout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(ap27_v3d::PushConstants)};
         VkPipelineLayoutCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pc.setLayoutCount=1;pc.pSetLayouts=&dsl;pc.pushConstantRangeCount=1;pc.pPushConstantRanges=&range;
         check(vkCreatePipelineLayout(dev,&pc,nullptr,&layout),"pipeline layout");
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,8};VkDescriptorPoolCreateInfo dpc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};dpc.maxSets=1;dpc.poolSizeCount=1;dpc.pPoolSizes=&ps;
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,7};VkDescriptorPoolCreateInfo dpc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};dpc.maxSets=1;dpc.poolSizeCount=1;dpc.pPoolSizes=&ps;
         check(vkCreateDescriptorPool(dev,&dpc,nullptr,&pool),"descriptor pool");
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};da.descriptorPool=pool;da.descriptorSetCount=1;da.pSetLayouts=&dsl;
         check(vkAllocateDescriptorSets(dev,&da,&set),"descriptor set");
-        VkDescriptorBufferInfo info[8]{};VkWriteDescriptorSet writes[8]{};
+        VkDescriptorBufferInfo info[7]{};VkWriteDescriptorSet writes[7]{};
         for(uint32_t i=0;i<b.size();i++){info[i]={b[i].b,0,VK_WHOLE_SIZE};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=set;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&info[i];}
         vkUpdateDescriptorSets(dev,b.size(),writes,0,nullptr);
         for(size_t i=0;i<modules.size();i++){
@@ -162,7 +161,7 @@ struct V3D {
         if(dev)vkDestroyDevice(dev,nullptr);if(instance)vkDestroyInstance(instance,nullptr);
     }
     void prepare_pair(uint64_t step,uint32_t shift){
-        auto* masks=static_cast<U2*>(b[2].ptr);
+        auto* masks=static_cast<U2*>(b[1].ptr);
         // For a fixed K, shift only rotates each prime's mask table.
         if(mask_step!=step) {
             fill_masks(base_masks,step,0);
@@ -180,7 +179,7 @@ struct V3D {
             }
         }
         // The first stage fetches both shifts in one aligned 16-byte lookup.
-        auto* pairs=static_cast<U4*>(b[7].ptr);
+        auto* pairs=static_cast<U4*>(b[6].ptr);
         for(uint32_t pi=0;pi<ap27_v3d::FIRST_STAGE_PRIME_COUNT;pi++){
             auto prime=small_primes[pi];
             for(uint32_t i=0;i<prime.p;i++){
@@ -200,13 +199,12 @@ struct V3D {
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};check(vkBeginCommandBuffer(cb,&begin),"begin command buffer");
         vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
         vkCmdPushConstants(cb,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
-        // Setup, early sieve, prepare/middle sieve, prepare/late sieve, 3-stage PRP.
-        for(uint32_t stage: {0u,1u,2u,6u,7u,3u,4u,8u,9u,10u,11u,5u}){
-            vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipelines[stage]);
-            if(stage==0)vkCmdDispatch(cb,(n59+63)/64,1,1);
-            else if(stage==1)vkCmdDispatch(cb,(n59+ap27_v3d::BULK_WORKGROUP_SIZE-1)/ap27_v3d::BULK_WORKGROUP_SIZE,1,1);
+        // Early sieve (with fused n59 generation), prepare/middle sieve, prepare/late sieve, 3-stage PRP.
+        for(uint32_t stage: {1u,2u,6u,7u,3u,4u,8u,9u,10u,11u,5u}){
+            vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipelines[stage-1]);
+            if(stage==1)vkCmdDispatch(cb,(n59+ap27_v3d::BULK_WORKGROUP_SIZE-1)/ap27_v3d::BULK_WORKGROUP_SIZE,1,1);
             else if(stage==2||stage==4||stage==7||stage==9||stage==11)vkCmdDispatch(cb,1,1,1);
-            else vkCmdDispatchIndirect(cb,b[6].b,
+            else vkCmdDispatchIndirect(cb,b[5].b,
                 (stage==3||stage==6?ap27_v3d::SIEVE_DISPATCH_WORD:ap27_v3d::CHECK_DISPATCH_WORD)*sizeof(uint32_t));
             VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
             barrier.dstAccessMask=stage==5?VK_ACCESS_HOST_READ_BIT:(VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
@@ -217,7 +215,7 @@ struct V3D {
     }
     void tile_pair(uint32_t K,const SeedData& seeds,uint32_t count,uint32_t shift,std::vector<APHit>& hits){
         std::memcpy(b[0].ptr,&seeds,sizeof(seeds));
-        std::memset(b[6].ptr,0,b[6].size);
+        std::memset(b[5].ptr,0,b[5].size);
         const std::array<uint32_t,3> key{K,count,shift};
         if(recorded_key!=key) {
             record_pair(K,count,shift);
@@ -227,7 +225,7 @@ struct V3D {
         VkSubmitInfo sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};sub.commandBufferCount=1;sub.pCommandBuffers=&cb;
         check(vkQueueSubmit(queue,1,&sub,fence),"queue submit");
         check(vkWaitForFences(dev,1,&fence,VK_TRUE,300000000000ULL),"wait tile fence");
-        const uint32_t* control=static_cast<const uint32_t*>(b[6].ptr);
+        const uint32_t* control=static_cast<const uint32_t*>(b[5].ptr);
         if(control[ap27_v3d::ERROR_FLAGS_WORD] ||
            control[ap27_v3d::EARLY_RECORD_COUNT_WORD]>ap27_v3d::EARLY_RECORD_CAPACITY ||
            control[ap27_v3d::INTERMEDIATE_RECORD_COUNT_WORD]>ap27_v3d::INTERMEDIATE_RECORD_CAPACITY ||
@@ -241,7 +239,7 @@ struct V3D {
         if(hit_count>control[ap27_v3d::CANDIDATE_COUNT_WORD])
             throw std::runtime_error("V3D hit count overflow");
         // Middle sieve has retired the early-record tail before PRP writes hits.
-        const U4* results=static_cast<const U4*>(b[3].ptr)+ap27_v3d::HIT_RECORD_OFFSET;
+        const U4* results=static_cast<const U4*>(b[2].ptr)+ap27_v3d::HIT_RECORD_OFFSET;
         for(uint32_t i=0;i<hit_count;i++) {
             if(!(results[i].w&2u) || results[i].x<10u)
                 throw std::runtime_error("V3D invalid hit record");
