@@ -31,6 +31,11 @@ U2 split(uint64_t x) { return {uint32_t(x),uint32_t(x>>32)}; }
 struct U4 { uint32_t x,y,z,w; };
 struct SeedData { U2 seeds[32]; U2 offsets[71]; uint32_t deltas[32]; };
 uint64_t residue(uint64_t pres,uint32_t K) { return (pres*(K%17835)+((pres*17835)%MOD)*(K/17835))%MOD; }
+uint32_t modinv(uint32_t a,uint32_t p) {
+    uint32_t r=1,e=p-2; a%=p;
+    while(e){if(e&1)r=(r*a)%p; a=(a*a)%p; e>>=1;}
+    return r;
+}
 uint32_t wrapped_delta(uint32_t d,uint32_t p,uint32_t mod_r) { return d<mod_r ? d+(p-mod_r) : d-mod_r; }
 SeedData make_seed_offsets(uint32_t K){
     SeedData d{};
@@ -47,8 +52,14 @@ SeedData make_seed_offsets(uint32_t K){
         else if(small_primes[n_early-1].p<=127 && rem<=4){width=8; cnt=rem;}
         uint32_t dv=0,wv=0;
         for(uint32_t lane=0;lane<cnt;lane++){
-            uint32_t p=small_primes[idx+lane].p;
-            uint32_t dp=uint32_t(s59%p), wp=wrapped_delta(dp,p,uint32_t(MOD%p));
+            uint32_t pi=idx+lane, p=small_primes[pi].p, dp, wp;
+            if(pi<ap27_v3d::ALU_PRIME_COUNT){
+                dp=(uint32_t(s59%p)*modinv(uint32_t(MOD%p),p))%p;
+                wp=wrapped_delta(dp,p,1u);
+            } else {
+                dp=uint32_t(s59%p);
+                wp=wrapped_delta(dp,p,uint32_t(MOD%p));
+            }
             dv|=(dp<<(lane*width)); wv|=(wp<<(lane*width));
         }
         d.deltas[2*rk]=dv; d.deltas[2*rk+1]=wv;
@@ -211,7 +222,23 @@ struct V3D {
         uint64_t s59=residue(PRES8,K);uint32_t n59=count*PER_SEED;
         ap27_v3d::PushConstants push{uint32_t(s59),uint32_t(s59>>32),uint32_t(step),uint32_t(step>>32),
                                      shift,n59,ap27_v3d::CANDIDATE_CAPACITY,
-                                     ap27_v3d::EARLY_RECORD_CAPACITY};
+                                     ap27_v3d::EARLY_RECORD_CAPACITY,{}};
+        // Build bias-shifted periodic bitmask words for the zero-TMU ALU primes (61..89).
+        uint32_t poff=0;
+        std::array<uint8_t,128> ok{};
+        for(uint32_t pi=0;pi<ap27_v3d::ALU_PRIME_COUNT;pi++){
+            uint32_t p=small_primes[pi].p;
+            std::fill_n(ok.begin(),p,uint8_t{1});
+            for(uint32_t j=p-23;j<=p;j++) ok[(j*(step%p))%p]=0;
+            uint32_t modp=uint32_t(MOD%p);
+            uint32_t nw=(p==61) ? 6u : 7u;
+            uint32_t shift_bits=(p==61) ? 3u : (96u-p);
+            for(uint32_t k=shift_bits;k<nw*32u;k++){
+                uint32_t r=(uint64_t(shift+(k-shift_bits))*modp)%p;
+                if(ok[r]) push.alu_masks[poff+(k>>5)] |= (1u<<(k&31u));
+            }
+            poff+=nw;
+        }
         check(vkResetCommandBuffer(cb,0),"reset command buffer");
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};check(vkBeginCommandBuffer(cb,&begin),"begin command buffer");
         vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);

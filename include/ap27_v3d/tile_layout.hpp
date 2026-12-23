@@ -4,8 +4,10 @@
 
 namespace ap27_v3d {
 
-// Must match FIRST_STAGE_PRIMES in tools/gen_sieve.py.
+// Must match FIRST_STAGE_PRIMES and ALU_PRIMES in tools/gen_sieve.py.
 inline constexpr uint32_t FIRST_STAGE_PRIME_COUNT = 32;
+inline constexpr uint32_t ALU_PRIME_COUNT = 7;
+inline constexpr uint32_t ALU_PUSH_WORDS = 48; // 6 words for p=61 + 6*7 words for p=67..89.
 inline constexpr uint32_t CANDIDATE_CAPACITY = 1'000'000;
 inline constexpr uint32_t EARLY_RECORD_CAPACITY = 6'000'000;
 inline constexpr uint32_t INTERMEDIATE_RECORD_CAPACITY = 1'000'000;
@@ -19,14 +21,15 @@ inline constexpr uint32_t HIT_RECORD_OFFSET = EARLY_RECORD_CAPACITY - CANDIDATE_
 static_assert(EARLY_RECORD_CAPACITY >= INTERMEDIATE_RECORD_CAPACITY + CANDIDATE_CAPACITY);
 inline constexpr uint64_t SECOND_SHIFT_RECORD_TAG = 1ULL << 48;
 
-// Matches the two uvec4 push-constant vectors in shaders/tile.comp.
+// Matches Parameters push constants in shaders/tile.comp (224 bytes <= 256-byte limit).
 struct PushConstants {
     uint32_t sieve_stride_lo, sieve_stride_hi;
     uint32_t ap_step_lo, ap_step_hi;
     uint32_t first_shift, n59_count;
     uint32_t candidate_capacity, early_record_capacity;
+    uint32_t alu_masks[ALU_PUSH_WORDS];
 };
-static_assert(sizeof(PushConstants) == 8 * sizeof(uint32_t));
+static_assert(sizeof(PushConstants) == (8 + ALU_PUSH_WORDS) * sizeof(uint32_t));
 
 // Word 0 counts early records until stage 7, then counts middle survivors.
 // The status buffer holds middle survivors until stage 5 overwrites PRP outcomes.

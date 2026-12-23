@@ -24,9 +24,10 @@ layout(std430,set=0,binding=5) buffer Control { uint c[]; } control_data;
 // First-stage primes: masks for shift and shift+64 share one aligned lookup.
 layout(std430,set=0,binding=6) readonly buffer PairedMasks { uvec4 m[]; } pair_data;
 #endif
-layout(push_constant) uniform Parameters {
+layout(std430,push_constant) uniform Parameters {
     uvec4 values; // S59 low/high, STEP low/high
     uvec4 sizes;  // shift, n59 count, candidate capacity, early-record capacity
+    uint alu[48]; // periodic rotated bitmasks for primes 61..89
 } params;
 
 const uvec2 MOD=uvec2(2601388630u,60200u);
@@ -58,6 +59,13 @@ uint sieve_remainder(uvec4 limbs, uvec3 weights, uint prime, float reciprocal) {
     uint quotient=uint(float(sum)*reciprocal);
     return sum-(quotient&65535u)*prime;
 }
+#if STAGE==1
+uint sieve_remainder4(uvec4 limbs, uvec4 weights, uint prime, float reciprocal) {
+    uint sum=weights.x*limbs.x + weights.y*limbs.y + weights.z*limbs.z + weights.w*limbs.w;
+    uint quotient=uint(float(sum)*reciprocal);
+    return sum-(quotient&65535u)*prime;
+}
+#endif
 #endif
 
 #if STAGE==1
