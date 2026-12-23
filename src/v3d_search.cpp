@@ -29,14 +29,31 @@ uint64_t pack(uint32_t lo,uint32_t hi) { return uint64_t(lo)|(uint64_t(hi)<<32);
 struct U2 { uint32_t lo,hi; };
 U2 split(uint64_t x) { return {uint32_t(x),uint32_t(x>>32)}; }
 struct U4 { uint32_t x,y,z,w; };
-struct SeedData { U2 seeds[32]; U2 offsets[71]; };
+struct SeedData { U2 seeds[32]; U2 offsets[71]; uint32_t deltas[32]; };
 uint64_t residue(uint64_t pres,uint32_t K) { return (pres*(K%17835)+((pres*17835)%MOD)*(K/17835))%MOD; }
+uint32_t wrapped_delta(uint32_t d,uint32_t p,uint32_t mod_r) { return d<mod_r ? d+(p-mod_r) : d-mod_r; }
 SeedData make_seed_offsets(uint32_t K){
     SeedData d{};
-    const uint64_t s43=residue(PRES5,K),s47=residue(PRES6,K),s53=residue(PRES7,K);
+    const uint64_t s43=residue(PRES5,K),s47=residue(PRES6,K),s53=residue(PRES7,K),s59=residue(PRES8,K);
     for(uint32_t i=0;i<19;i++)d.offsets[i]=split((i*s43)%MOD);
     for(uint32_t i=0;i<23;i++)d.offsets[19+i]=split((i*s47)%MOD);
     for(uint32_t i=0;i<29;i++)d.offsets[42+i]=split((i*s53)%MOD);
+    uint32_t idx=0,rk=0;
+    constexpr uint32_t n_early=ap27_v3d::FIRST_STAGE_PRIME_COUNT;
+    while(idx<n_early){
+        uint32_t rem=n_early-idx;
+        int width=10; uint32_t cnt=std::min(3u,rem);
+        if(small_primes[std::min(idx+3,n_early-1)].p<=127 && rem>=4){width=8; cnt=4;}
+        else if(small_primes[n_early-1].p<=127 && rem<=4){width=8; cnt=rem;}
+        uint32_t dv=0,wv=0;
+        for(uint32_t lane=0;lane<cnt;lane++){
+            uint32_t p=small_primes[idx+lane].p;
+            uint32_t dp=uint32_t(s59%p), wp=wrapped_delta(dp,p,uint32_t(MOD%p));
+            dv|=(dp<<(lane*width)); wv|=(wp<<(lane*width));
+        }
+        d.deltas[2*rk]=dv; d.deltas[2*rk+1]=wv;
+        rk++; idx+=cnt;
+    }
     return d;
 }
 void fill_seed_tile(SeedData& d,const uint64_t* n43,uint32_t base,uint32_t count){
