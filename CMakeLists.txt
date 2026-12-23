@@ -20,7 +20,7 @@ set(AP27_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
 set(AP27_SHADER_DIR "${PROJECT_SOURCE_DIR}/shaders")
 set(AP27_SHADER_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(AP27_SHADER_OUTPUTS)
-foreach(stage RANGE 0 7)
+foreach(stage RANGE 0 11)
     set(output "${AP27_SHADER_BUILD_DIR}/stage_${stage}.spv.inc")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${AP27_SHADER_BUILD_DIR}"

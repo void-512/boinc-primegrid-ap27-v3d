@@ -1,11 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#define USE_UMUL_EXTENDED 1
-#define INVERSE_FAST 1
 #include "ap27_math.glsl"
 
 #define BULK_WORKGROUP_SIZE 192u
-#if STAGE==1 || STAGE==3 || STAGE==5 || STAGE==6
+#if STAGE==1 || STAGE==3 || STAGE==5 || STAGE==6 || STAGE==8 || STAGE==10
 layout(local_size_x=BULK_WORKGROUP_SIZE) in;
 #else
 layout(local_size_x=64) in;
@@ -40,9 +38,11 @@ const uint ERROR_FLAGS=2u;
 const uint AP_HIT_COUNT=3u;
 const uint SIEVE_DISPATCH=4u; // Three control words for vkCmdDispatchIndirect.
 const uint CHECK_DISPATCH=8u;
+const uint PRIME_COUNT=11u;
 const uint FINAL_SIEVE_RECORD_COUNT=12u;
 const uint MIDDLE_RECORD_COUNT=13u;
 const uint EARLY_RECORD_COUNT=14u;
+const uint AP2_COUNT=15u;
 
 #if STAGE==1 || STAGE==3 || STAGE==6
 // The sieve residue is below 2^48. Fold it modulo each prime using
@@ -233,49 +233,83 @@ void main() {
     if(idx!=0u) return;
     control_data.c[CHECK_DISPATCH]=(min(control_data.c[CANDIDATE_COUNT],params.sizes.z)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
     control_data.c[CHECK_DISPATCH+1u]=1u; control_data.c[CHECK_DISPATCH+2u]=1u;
-#elif STAGE==5
+#elif STAGE==8
     if(idx>=min(control_data.c[CANDIDATE_COUNT],params.sizes.z)) return;
     uvec2 n=candidate_data.n[idx];
     uvec2 step=params.values.zw;
     uvec2 m=add64(n,mul64low(step,uvec2(5u,0u)));
-    if(lt64(m,n) || (m.x&1u)==0u) {
-        atomicOr(control_data.c[ERROR_FLAGS],4u);
-        status_data.s[idx]=uvec4(0u);
-        return;
+    if(lt64(m,n) || (m.x&1u)==0u) { atomicOr(control_data.c[ERROR_FLAGS],4u); return; }
+    uvec2 q=inverse64(m);
+    uvec2 one=one_mont(m);
+    if(strong_prp(m,q,one)) {
+        uint slot=atomicAdd(control_data.c[PRIME_COUNT],1u);
+        if(slot<params.sizes.z) status_data.s[slot]=uvec4(n,m);
     }
-    uint count=0u;
-    uint first_prp=0u;
+#elif STAGE==9
+    if(idx!=0u) return;
+    control_data.c[CHECK_DISPATCH]=(min(control_data.c[PRIME_COUNT],params.sizes.z)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
+    control_data.c[CHECK_DISPATCH+1u]=1u; control_data.c[CHECK_DISPATCH+2u]=1u;
+#elif STAGE==10
+    if(idx>=min(control_data.c[PRIME_COUNT],params.sizes.z)) return;
+    uvec4 rec=status_data.s[idx];
+    uvec2 n=rec.xy;
+    uvec2 step=params.values.zw;
+    uvec2 m=add64(rec.zw,step);
+    if(lt64(m,n)) { atomicOr(control_data.c[ERROR_FLAGS],4u); return; }
+    uvec2 q=inverse64(m);
+    uvec2 one=one_mont(m);
+    if(strong_prp(m,q,one)) {
+        uint slot=atomicAdd(control_data.c[AP2_COUNT],1u);
+        if(slot<params.sizes.z) sieve_data.r[slot]=uvec4(n,m);
+    }
+#elif STAGE==11
+    if(idx!=0u) return;
+    control_data.c[CHECK_DISPATCH]=(min(control_data.c[AP2_COUNT],params.sizes.z)+BULK_WORKGROUP_SIZE-1u)/BULK_WORKGROUP_SIZE;
+    control_data.c[CHECK_DISPATCH+1u]=1u; control_data.c[CHECK_DISPATCH+2u]=1u;
+#elif STAGE==5
+    if(idx>=min(control_data.c[AP2_COUNT],params.sizes.z)) return;
+    uvec4 rec=sieve_data.r[idx];
+    uvec2 n=rec.xy;
+    uvec2 step=params.values.zw;
+    uvec2 m=add64(rec.zw,step);
+    if(lt64(m,n)) { atomicOr(control_data.c[ERROR_FLAGS],4u); return; }
+    uint count=2u;
+    bool backward=false;
+    uvec2 start=uvec2(0u);
     while(true) {
         uvec2 q=inverse64(m);
         uvec2 one=one_mont(m);
-        if(!strong_prp(m,q,one)) break;
-        first_prp=1u;
-        count++;
-        uvec2 next=add64(m,step);
-        if(lt64(next,n)) { atomicOr(control_data.c[ERROR_FLAGS],4u); break; }
-        m=next;
-    }
-    uvec2 first=uvec2(0u);
-    uint flags=first_prp;
-    if(count>=10u) {
-        m=add64(n,mul64low(step,uvec2(4u,0u)));
-        uvec2 start=m;
-        while(true) {
-            uvec2 q=inverse64(m);
-            uvec2 one=one_mont(m);
-            if(!strong_prp(m,q,one)) break;
+        bool ok=strong_prp(m,q,one);
+        if(!backward) {
+            if(ok) {
+                count++;
+                uvec2 next=add64(m,step);
+                if(lt64(next,n)) { atomicOr(control_data.c[ERROR_FLAGS],4u); break; }
+                m=next;
+                continue;
+            }
+            if(count<10u) break;
+            backward=true;
+            m=add64(n,mul64low(step,uvec2(4u,0u)));
+            start=m;
+        } else {
+            if(!ok) {
+                uvec2 first=add64(m,step);
+                uint slot=atomicAdd(control_data.c[AP_HIT_COUNT],1u);
+                if(slot<params.sizes.z) sieve_data.r[params.sizes.w-params.sizes.z+slot]=uvec4(count,first,3u);
+                else atomicOr(control_data.c[ERROR_FLAGS],8u);
+                break;
+            }
             m=sub64(m,step);
             count++;
-            if(lt64(start,m)) break;
+            if(lt64(start,m)) {
+                uvec2 first=add64(m,step);
+                uint slot=atomicAdd(control_data.c[AP_HIT_COUNT],1u);
+                if(slot<params.sizes.z) sieve_data.r[params.sizes.w-params.sizes.z+slot]=uvec4(count,first,3u);
+                else atomicOr(control_data.c[ERROR_FLAGS],8u);
+                break;
+            }
         }
-        first=add64(m,step);
-        flags|=2u;
-        uint slot=atomicAdd(control_data.c[AP_HIT_COUNT],1u);
-        // Early records are retired; the tail is disjoint from final records.
-        // Capacity equals candidate capacity, so even all candidates being hits fits.
-        if(slot<params.sizes.z) sieve_data.r[params.sizes.w-params.sizes.z+slot]=uvec4(count,first,flags);
-        else atomicOr(control_data.c[ERROR_FLAGS],8u);
     }
-    status_data.s[idx]=uvec4(count,first,flags);
 #endif
 }

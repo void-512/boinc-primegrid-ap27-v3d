@@ -36,8 +36,10 @@ inline constexpr uint32_t ERROR_FLAGS_WORD = 2;
 inline constexpr uint32_t AP_HIT_COUNT_WORD = 3;
 inline constexpr uint32_t SIEVE_DISPATCH_WORD = 4; // VkDispatchIndirectCommand, words 4-6.
 inline constexpr uint32_t CHECK_DISPATCH_WORD = 8; // VkDispatchIndirectCommand, words 8-10.
+inline constexpr uint32_t PRIME_COUNT_WORD = 11;
 inline constexpr uint32_t FINAL_RECORD_COUNT_WORD = 12;
 inline constexpr uint32_t MIDDLE_RECORD_COUNT_WORD = 13;
 inline constexpr uint32_t EARLY_RECORD_COUNT_WORD = 14;
+inline constexpr uint32_t AP2_COUNT_WORD = 15;
 
 } // namespace ap27_v3d

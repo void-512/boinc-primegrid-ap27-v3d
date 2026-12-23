@@ -94,8 +94,8 @@ struct V3D {
     VkInstance instance{}; VkDevice dev{}; VkQueue queue{}; VkPhysicalDevice gpu{};
     VkDescriptorSetLayout dsl{}; VkPipelineLayout layout{}; VkDescriptorPool pool{};
     VkDescriptorSet set{}; VkCommandPool command_pool{}; VkCommandBuffer cb{}; VkFence fence{};
-    std::array<Buffer,8> b{}; std::array<VkShaderModule,8> modules{};
-    std::array<VkPipeline,8> pipelines{};
+    std::array<Buffer,8> b{}; std::array<VkShaderModule,12> modules{};
+    std::array<VkPipeline,12> pipelines{};
     // One in-flight tile: seeds/control change in mapped buffers; commands only
     // depend on K, shift and seed count (including the final partial tile).
     std::array<uint32_t,3> recorded_key{};
@@ -137,7 +137,7 @@ struct V3D {
         VkDescriptorBufferInfo info[8]{};VkWriteDescriptorSet writes[8]{};
         for(uint32_t i=0;i<b.size();i++){info[i]={b[i].b,0,VK_WHOLE_SIZE};writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=set;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&info[i];}
         vkUpdateDescriptorSets(dev,b.size(),writes,0,nullptr);
-        for(int i=0;i<8;i++){
+        for(size_t i=0;i<modules.size();i++){
             const auto words=ap27_v3d::shaders::stages[i];
             VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};sm.codeSize=words.size_bytes();sm.pCode=words.data();
             check(vkCreateShaderModule(dev,&sm,nullptr,&modules[i]),"shader module");
@@ -156,7 +156,7 @@ struct V3D {
     void destroy_all() noexcept {
         if(dev)vkDeviceWaitIdle(dev);
         if(fence)vkDestroyFence(dev,fence,nullptr);if(command_pool)vkDestroyCommandPool(dev,command_pool,nullptr);
-        for(int i=0;i<8;i++){if(pipelines[i])vkDestroyPipeline(dev,pipelines[i],nullptr);if(modules[i])vkDestroyShaderModule(dev,modules[i],nullptr);}
+        for(size_t i=0;i<modules.size();i++){if(pipelines[i])vkDestroyPipeline(dev,pipelines[i],nullptr);if(modules[i])vkDestroyShaderModule(dev,modules[i],nullptr);}
         if(pool)vkDestroyDescriptorPool(dev,pool,nullptr);if(layout)vkDestroyPipelineLayout(dev,layout,nullptr);if(dsl)vkDestroyDescriptorSetLayout(dev,dsl,nullptr);
         for(auto& x:b)if(x.b)destroy(dev,x);
         if(dev)vkDestroyDevice(dev,nullptr);if(instance)vkDestroyInstance(instance,nullptr);
@@ -196,12 +196,12 @@ struct V3D {
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};check(vkBeginCommandBuffer(cb,&begin),"begin command buffer");
         vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
         vkCmdPushConstants(cb,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
-        // Setup, early sieve, prepare/middle sieve, prepare/late sieve, PRP.
-        for(uint32_t stage: {0u,1u,2u,6u,7u,3u,4u,5u}){
+        // Setup, early sieve, prepare/middle sieve, prepare/late sieve, 3-stage PRP.
+        for(uint32_t stage: {0u,1u,2u,6u,7u,3u,4u,8u,9u,10u,11u,5u}){
             vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipelines[stage]);
             if(stage==0)vkCmdDispatch(cb,(n59+63)/64,1,1);
             else if(stage==1)vkCmdDispatch(cb,(n59+ap27_v3d::BULK_WORKGROUP_SIZE-1)/ap27_v3d::BULK_WORKGROUP_SIZE,1,1);
-            else if(stage==2||stage==4||stage==7)vkCmdDispatch(cb,1,1,1);
+            else if(stage==2||stage==4||stage==7||stage==9||stage==11)vkCmdDispatch(cb,1,1,1);
             else vkCmdDispatchIndirect(cb,b[6].b,
                 (stage==3||stage==6?ap27_v3d::SIEVE_DISPATCH_WORD:ap27_v3d::CHECK_DISPATCH_WORD)*sizeof(uint32_t));
             VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
