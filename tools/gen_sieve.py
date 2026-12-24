@@ -237,7 +237,12 @@ def main():
     layout = (ROOT / "include/ap27_v3d/tile_layout.hpp").read_text()
     count = re.search(r"FIRST_STAGE_PRIME_COUNT\s*=\s*(\d+)", layout)
     alu_count = re.search(r"ALU_PRIME_COUNT\s*=\s*(\d+)", layout)
-    if count is None or int(count[1]) != FIRST_STAGE_PRIMES or alu_count is None or int(alu_count[1]) != ALU_PRIMES:
+    mid_a_count = re.search(r"MID_A_STAGE_PRIME_COUNT\s*=\s*(\d+)", layout)
+    mid_b_count = re.search(r"MID_B_STAGE_PRIME_COUNT\s*=\s*(\d+)", layout)
+    if (count is None or int(count[1]) != FIRST_STAGE_PRIMES or
+            alu_count is None or int(alu_count[1]) != ALU_PRIMES or
+            mid_a_count is None or int(mid_a_count[1]) != MID_A_STAGE_PRIMES or
+            mid_b_count is None or int(mid_b_count[1]) != MID_B_STAGE_PRIMES):
         raise ValueError("host sieve layout constants do not match gen_sieve.py")
     primes = read_primes()
     outputs = {

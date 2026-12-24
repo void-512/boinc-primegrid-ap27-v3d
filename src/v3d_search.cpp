@@ -5,6 +5,7 @@
 #include "embedded_shaders.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -69,6 +70,37 @@ SeedData make_seed_offsets(uint32_t K){
 }
 void fill_seed_tile(SeedData& d,const uint64_t* n43,uint32_t base,uint32_t count){
     for(uint32_t i=0;i<count;i++)d.seeds[i]=split(n43[base+i]);
+}
+// When K is divisible by small sieve primes, step = K*23# == 0 (mod p), so those
+// primes eliminate only 1 residue instead of 24 and survivor counts increase.
+// Size tiles per K so every sieve and candidate buffer stays within capacity.
+uint32_t choose_tile_seeds(uint32_t K){
+    constexpr double words_per_seed=2.0*double(PER_SEED)*35.0;
+    constexpr double headroom=0.85;
+    double p_bit=1.0;
+    uint32_t max_seeds=SEEDS;
+    auto clamp_words=[&](uint32_t capacity){
+        double p_word=1.0-std::pow(1.0-p_bit,64.0);
+        double expected=words_per_seed*p_word;
+        if(expected>0.0){
+            uint32_t lim=static_cast<uint32_t>(std::floor((double(capacity)*headroom)/expected));
+            max_seeds=std::min(max_seeds,std::max(1u,lim));
+        }
+    };
+    for(size_t i=0;i<small_primes.size();++i){
+        uint32_t p=small_primes[i].p;
+        p_bit*=(K%p==0u) ? (double(p-1u)/double(p)) : (double(p-24u)/double(p));
+        uint32_t n=static_cast<uint32_t>(i+1);
+        if(n==ap27_v3d::FIRST_STAGE_PRIME_COUNT) clamp_words(ap27_v3d::EARLY_RECORD_CAPACITY);
+        else if(n==ap27_v3d::MID_A_STAGE_PRIME_COUNT) clamp_words(ap27_v3d::MID_A_RECORD_CAPACITY);
+        else if(n==ap27_v3d::MID_B_STAGE_PRIME_COUNT) clamp_words(ap27_v3d::INTERMEDIATE_RECORD_CAPACITY);
+    }
+    double expected_cands=words_per_seed*64.0*p_bit;
+    if(expected_cands>0.0){
+        uint32_t lim=static_cast<uint32_t>(std::floor((double(ap27_v3d::CANDIDATE_CAPACITY)*headroom)/expected_cands));
+        max_seeds=std::min(max_seeds,std::max(1u,lim));
+    }
+    return max_seeds;
 }
 void fill_masks(std::span<U2,mask_count> masks,uint64_t step,uint32_t shift){
     std::array<uint8_t,small_primes.back().p> ok{};
@@ -257,7 +289,8 @@ struct V3D {
         }
         check(vkEndCommandBuffer(cb),"end command buffer");
     }
-    void tile_pair(uint32_t K,const SeedData& seeds,uint32_t count,uint32_t shift,std::vector<APHit>& hits){
+    enum class TileResult { Ok, Overflow };
+    TileResult tile_pair(uint32_t K,const SeedData& seeds,uint32_t count,uint32_t shift,std::vector<APHit>& hits){
         std::memcpy(b[0].ptr,&seeds,sizeof(seeds));
         std::memset(b[5].ptr,0,b[5].size);
         const std::array<uint32_t,3> key{K,count,shift};
@@ -270,18 +303,44 @@ struct V3D {
         check(vkQueueSubmit(queue,1,&sub,fence),"queue submit");
         check(vkWaitForFences(dev,1,&fence,VK_TRUE,300000000000ULL),"wait tile fence");
         const uint32_t* control=static_cast<const uint32_t*>(b[5].ptr);
-        if(control[ap27_v3d::ERROR_FLAGS_WORD] ||
-           control[ap27_v3d::EARLY_RECORD_COUNT_WORD]>ap27_v3d::EARLY_RECORD_CAPACITY ||
-           control[ap27_v3d::MID_A_RECORD_COUNT_WORD]>ap27_v3d::MID_A_RECORD_CAPACITY ||
-           control[ap27_v3d::INTERMEDIATE_RECORD_COUNT_WORD]>ap27_v3d::INTERMEDIATE_RECORD_CAPACITY ||
-           control[ap27_v3d::CANDIDATE_COUNT_WORD]>ap27_v3d::CANDIDATE_CAPACITY ||
-           control[ap27_v3d::FINAL_RECORD_COUNT_WORD]>
-               control[ap27_v3d::INTERMEDIATE_RECORD_COUNT_WORD])
-            throw std::runtime_error("V3D output overflow or invalid PRP arithmetic");
+        const uint32_t err=control[ap27_v3d::ERROR_FLAGS_WORD];
+        const uint32_t early_cnt=control[ap27_v3d::EARLY_RECORD_COUNT_WORD];
+        const uint32_t mid_a_cnt=control[ap27_v3d::MID_A_RECORD_COUNT_WORD];
+        const uint32_t mid_b_cnt=control[ap27_v3d::INTERMEDIATE_RECORD_COUNT_WORD];
+        const uint32_t cand_cnt=control[ap27_v3d::CANDIDATE_COUNT_WORD];
+        const uint32_t final_cnt=control[ap27_v3d::FINAL_RECORD_COUNT_WORD];
+        const uint32_t hit_count=control[ap27_v3d::AP_HIT_COUNT_WORD];
+        if((err & 4u) || final_cnt > mid_b_cnt) {
+            char msg[256];
+            std::snprintf(msg,sizeof(msg),
+                "V3D invalid PRP arithmetic or record count (err=0x%x early=%u mid_a=%u mid_b=%u final=%u cand=%u hits=%u count=%u shift=%u)",
+                err,early_cnt,mid_a_cnt,mid_b_cnt,final_cnt,cand_cnt,hit_count,count,shift);
+            throw std::runtime_error(msg);
+        }
+        const bool overflow=(err & (1u | 2u | 8u))!=0u ||
+            early_cnt > ap27_v3d::EARLY_RECORD_CAPACITY ||
+            mid_a_cnt > ap27_v3d::MID_A_RECORD_CAPACITY ||
+            mid_b_cnt > ap27_v3d::INTERMEDIATE_RECORD_CAPACITY ||
+            cand_cnt > ap27_v3d::CANDIDATE_CAPACITY;
+        if(overflow) {
+            if(count > 1u) return TileResult::Overflow;
+            char msg[256];
+            std::snprintf(msg,sizeof(msg),
+                "V3D output overflow at count=1 (err=0x%x early=%u/%u mid_a=%u/%u mid_b=%u/%u cand=%u/%u hits=%u shift=%u)",
+                err,early_cnt,ap27_v3d::EARLY_RECORD_CAPACITY,
+                mid_a_cnt,ap27_v3d::MID_A_RECORD_CAPACITY,
+                mid_b_cnt,ap27_v3d::INTERMEDIATE_RECORD_CAPACITY,
+                cand_cnt,ap27_v3d::CANDIDATE_CAPACITY,hit_count,shift);
+            throw std::runtime_error(msg);
+        }
+        if(err) {
+            char msg[160];
+            std::snprintf(msg,sizeof(msg),"V3D unexpected error flags 0x%x (count=%u shift=%u)",err,count,shift);
+            throw std::runtime_error(msg);
+        }
         // The PRP stage appends only AP10+ hits. Full per-candidate statuses
         // remain available for the oracle, but production never scans them.
-        uint32_t hit_count=control[ap27_v3d::AP_HIT_COUNT_WORD];
-        if(hit_count>control[ap27_v3d::CANDIDATE_COUNT_WORD])
+        if(hit_count > cand_cnt)
             throw std::runtime_error("V3D hit count overflow");
         // Middle sieve has retired the early-record tail before PRP writes hits.
         const U4* results=static_cast<const U4*>(b[2].ptr)+ap27_v3d::HIT_RECORD_OFFSET;
@@ -290,6 +349,7 @@ struct V3D {
                 throw std::runtime_error("V3D invalid hit record");
             hits.push_back({results[i].x,pack(results[i].y,results[i].z)});
         }
+        return TileResult::Ok;
     }
 };
 
@@ -305,17 +365,29 @@ std::vector<APHit> search_ap27_k(unsigned K,unsigned start_shift,const uint64_t*
     std::vector<APHit> hits;hits.reserve(256);
     uint64_t step=uint64_t(K)*PRIM23;
     SeedData seeds=make_seed_offsets(K);
-    constexpr uint32_t tiles_per_shift=(10840+SEEDS-1)/SEEDS;
-    uint32_t completed=0;
+    uint32_t tile_seeds=choose_tile_seeds(K);
+    constexpr uint32_t total_seed_pairs=5u*10840u;
+    uint32_t completed_seeds=0;
+    auto run_range=[&](auto& self,uint32_t base,uint32_t count,uint32_t shift)->void {
+        fill_seed_tile(seeds,n43,base,count);
+        if(active_v3d->tile_pair(K,seeds,count,shift,hits)==V3D::TileResult::Ok) {
+            completed_seeds+=count;
+            tile_done(double(completed_seeds)/double(total_seed_pairs));
+            return;
+        }
+        uint32_t left=count/2u;
+        uint32_t right=count-left;
+        tile_seeds=std::min(tile_seeds,left);
+        self(self,base,left,shift);
+        self(self,base+left,right,shift);
+    };
     // Restarts replay an interrupted K, so pairing does not change checkpoints.
     for(uint32_t shift=start_shift;shift<start_shift+640;shift+=128){
         active_v3d->prepare_pair(step,shift);
-        for(uint32_t base=0;base<10840;base+=SEEDS){
-            uint32_t count=std::min(SEEDS,10840u-base);
-            fill_seed_tile(seeds,n43,base,count);
-            active_v3d->tile_pair(K,seeds,count,shift,hits);
-            completed+=2;
-            tile_done(double(completed)/double(10*tiles_per_shift));
+        for(uint32_t base=0;base<10840;){
+            uint32_t count=std::min(tile_seeds,10840u-base);
+            run_range(run_range,base,count,shift);
+            base+=count;
         }
         std::fprintf(stderr,"K=%u shifts=%u,%u AP10+ hits=%zu\n",K,shift,shift+64,hits.size());
     }

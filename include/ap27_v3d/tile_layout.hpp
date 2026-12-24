@@ -4,9 +4,11 @@
 
 namespace ap27_v3d {
 
-// Must match FIRST_STAGE_PRIMES and ALU_PRIMES in tools/gen_sieve.py.
+// Must match FIRST_STAGE_PRIMES, ALU_PRIMES, MID_A_STAGE_PRIMES, and MID_B_STAGE_PRIMES in tools/gen_sieve.py.
 inline constexpr uint32_t FIRST_STAGE_PRIME_COUNT = 24;
 inline constexpr uint32_t ALU_PRIME_COUNT = 7;
+inline constexpr uint32_t MID_A_STAGE_PRIME_COUNT = 34;
+inline constexpr uint32_t MID_B_STAGE_PRIME_COUNT = 56;
 inline constexpr uint32_t ALU_PUSH_WORDS = 48; // 6 words for p=61 + 6*7 words for p=67..89.
 inline constexpr uint32_t CANDIDATE_CAPACITY = 1'000'000;
 inline constexpr uint32_t EARLY_RECORD_CAPACITY = 6'000'000;
