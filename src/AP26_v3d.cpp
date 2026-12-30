@@ -592,12 +592,10 @@ int main(int argc, char *argv[])
 	options.normal_thread_priority = true;
 	if (boinc_init_options(&options)) { fprintf(stderr,"BOINC initialization failed\n"); return EXIT_FAILURE; }
 
-	fprintf(stderr, "AP27 ARM64 V3D integration, based on AP26 version %s by Bryan Little\n",VERS);
-	fprintf(stderr, "Compiled " __DATE__ " with GCC " __VERSION__ "\n");
+	fprintf(stderr, "Compiled " __DATE__ " with " __VERSION__ "\n");
 
 	if(boinc_is_standalone()){
-		printf("AP27 ARM64 V3D integration, based on AP26 version %s by Bryan Little\n",VERS);
-		printf("Compiled " __DATE__ " with GCC " __VERSION__ "\n");
+		printf("Compiled " __DATE__ " with " __VERSION__ "\n");
 	}
 
 	// Print out cmd line for diagnostics
